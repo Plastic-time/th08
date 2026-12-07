@@ -34,7 +34,7 @@ architectures.
 
 The Windows bring-up target keeps the original Win32, Direct3D 8, DirectInput
 8, DirectSound, and WinMM backends. The native build and launcher are development
-tools while startup validation and packaging remain in progress.
+tools while packaging and wider hardware testing remain in progress.
 
 The separate pinned-VC7 Windows i386 compile/link/play prerequisite is
 complete and no longer blocks this port. It found source-owner, final-link,
@@ -43,8 +43,13 @@ startup, and runtime defects that modern-port work could not validate. See
 serial reproduction and acceptance procedure; that VC7 artifact is not a
 redistributable release.
 
-After creating the repository's existing DirectX 8 development prefix, build
-the Windows executable from Linux with:
+The MinGW build needs no DirectX SDK. Its headers and import libraries come
+from the MinGW toolchain. D3DX8 comes from the repository's replacement,
+`src/modern/linux/d3dx8_compat.cpp`, which both builds compile; its headers
+and platform interface are in `src/modern/d3dx8/`. On Windows it decodes
+images with the system Windows Imaging Component and writes them through the
+Direct3D 8 device, so the executable imports only system DLLs. Build it from
+Linux with:
 
 ```bash
 cmake -S . -B build/modern-windows \
@@ -52,11 +57,8 @@ cmake -S . -B build/modern-windows \
 cmake --build build/modern-windows --parallel
 ```
 
-The MinGW bring-up build uses the SDK-only `d3dx8d.dll` because the retail
-`d3dx8.lib` is a static MSVC C++ archive and cannot be linked into MinGW C++.
-This debug DLL is copied only from the developer's local SDK into `build/`; it
-is not a redistributable project artifact. Replacing the remaining D3DX calls
-is required before a distributable MinGW build.
+The same toolchain file works on Windows with an i686 MinGW toolchain, such as
+llvm-mingw, on `PATH`; add `-G Ninja` there.
 
 On Windows with MSVC, the intended build is to configure with a Win32 generator and point
 `TH08_DX8_SDK_ROOT` at a DirectX 8 SDK containing `include/` and `lib/`. Run it
@@ -67,9 +69,11 @@ remaining Windows work is complete:
 & '.\th08-modern.exe' --data-dir 'D:\path\to\the\original\TH08 directory'
 ```
 
-Keep the MinGW executable and `d3dx8d.dll` together and select the game data
-directory separately. A Windows release needs both the D3DX replacement and
-resolution of the reported modern MinGW startup failure.
+On native Windows 11 the MinGW build reaches the title screen and character
+selection, clears Stage 1 with its dialogue and boss, and plays BGM and sound
+effects. It does not reproduce retail replays yet; the floating-point repairs
+that match retail live on `port/portable-64bit`. A
+Windows release still needs packaging and wider hardware testing.
 
 ### Native Linux
 
@@ -156,8 +160,8 @@ the reusable lessons from the bring-up.
 
 1. Keep Linux i386 regression-covered and close the optional MIDI/controller
    gaps without changing replay-visible simulation behavior.
-2. Finish a redistributable Windows x86 backend/package and validate startup
-   on a clean native Windows host.
+2. Finish a redistributable Windows x86 package and validate it on a clean
+   native Windows host.
 3. Add and validate the macOS backend after the portable boundary is stable.
 4. Follow wider-architecture work on `port/portable-64bit`; its adaptation and
    hardware-validation requirements are documented separately. The source

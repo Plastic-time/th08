@@ -230,8 +230,7 @@ for each batch.
 Contributions are welcome. We are especially interested in:
 
 - evidence-backed exact reconstruction and whole-image layout work;
-- a supported modern Windows package with a redistributable replacement for
-  the remaining D3DX debug dependency;
+- a supported modern Windows package and testing on more Windows hardware;
 - a native macOS window, input, audio, renderer, and packaging backend;
 - Linux renderer fixes, MIDI support, and testing on additional hardware;
 - browser correctness, performance, and compatibility work in
@@ -397,9 +396,9 @@ See the [native Windows guide](docs/PLAY_WINDOWS.md) for the current build and
 release requirements. The separate
 [VC7 Windows i386 compile/link/play prerequisite](docs/WINDOWS_I386_RUNTIME.md)
 is complete, including cold exact replay, native normal/bugfix links, final-link
-owner checks, and real Windows playtesting. Modern port work may now proceed;
-it still must replace the DirectX SDK debug DLL with redistributable components
-before publishing a supported Windows release.
+owner checks, and real Windows playtesting. The modern MinGW build now uses the
+repository's D3DX8 replacement and imports only system DLLs; packaging remains
+before a supported Windows release.
 
 The goal is a self-contained native build that accepts any legal TH08 data
 directory and ships with redistributable components.

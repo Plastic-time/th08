@@ -10,7 +10,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(TH08_DX8_SDK_ROOT "${CMAKE_SOURCE_DIR}/scripts/prefix/mssdk" CACHE PATH
     "DirectX 8 SDK root containing include/ and lib/")
-if(WIN32 AND NOT EXISTS "${TH08_DX8_SDK_ROOT}/include/d3dx8.h")
+if(MSVC AND NOT EXISTS "${TH08_DX8_SDK_ROOT}/include/d3dx8.h")
     message(FATAL_ERROR
         "DirectX 8 SDK headers were not found. Set TH08_DX8_SDK_ROOT or run the existing prefix setup first.")
 endif()
@@ -81,8 +81,9 @@ if(WIN32)
     add_executable(th08-modern WIN32 ${TH08_GAME_SOURCES})
 elseif(UNIX AND NOT APPLE)
     list(APPEND TH08_GAME_SOURCES
-        src/modern/linux/d3d8_compat.cpp
         src/modern/linux/d3dx8_compat.cpp
+        src/modern/linux/d3d8_compat.cpp
+        src/modern/linux/d3dx8_linux.cpp
         src/modern/linux/linux_compat.cpp
         src/modern/linux/linux_runtime.cpp
     )
@@ -103,29 +104,28 @@ target_include_directories(th08-modern PRIVATE
 
 if(MINGW)
     # MinGW ships compatible D3D8/DirectInput/DirectSound headers and import
-    # libraries, but not D3DX8. Search the legacy SDK only after the toolchain
-    # headers so its old Windows SDK does not shadow modern system headers.
-    set(TH08_DX8_SANITIZED_INCLUDE "${CMAKE_BINARY_DIR}/dx8-include")
-    file(COPY "${TH08_DX8_SDK_ROOT}/include/" DESTINATION "${TH08_DX8_SANITIZED_INCLUDE}")
-    file(GLOB TH08_DX8_HEADERS "${TH08_DX8_SANITIZED_INCLUDE}/*")
-    string(ASCII 26 TH08_DOS_EOF)
-    foreach(TH08_DX8_HEADER IN LISTS TH08_DX8_HEADERS)
-        if(NOT IS_DIRECTORY "${TH08_DX8_HEADER}")
-            file(READ "${TH08_DX8_HEADER}" TH08_DX8_HEADER_CONTENT)
-            string(REPLACE "${TH08_DOS_EOF}" "" TH08_DX8_HEADER_CONTENT "${TH08_DX8_HEADER_CONTENT}")
-            file(WRITE "${TH08_DX8_HEADER}" "${TH08_DX8_HEADER_CONTENT}")
-        endif()
-    endforeach()
-
+    # libraries, but not D3DX8. The retail D3DX8 library is a static MSVC C++
+    # archive, so use the repository's D3DX8 subset with WIC image decoding.
+    target_sources(th08-modern PRIVATE
+        src/modern/linux/d3dx8_compat.cpp
+        src/modern/windows_d3dx8.cpp
+    )
+    target_include_directories(th08-modern PRIVATE "${CMAKE_SOURCE_DIR}/src/modern/d3dx8/include")
     target_compile_options(th08-modern PRIVATE
         # The reconstructed source preserves the original VC7 /Od boundaries;
         # cross-TU inline bodies are not available for modern optimization.
         -O0
+        # Keep VC7's x87 float arithmetic. GCC's i686 target already uses
+        # it; llvm-mingw's i686 target defaults to SSE2.
+        -march=i686
+        -mfpmath=387
         -fpermissive
         -mms-bitfields
         -Wno-write-strings
+        # Like VC7, GCC's -fpermissive accepts the original addresses of
+        # temporary vectors; Clang needs this diagnostic disabled.
+        $<$<CXX_COMPILER_ID:Clang>:-Wno-address-of-temporary>
         "-include${CMAKE_SOURCE_DIR}/src/modern/windows_compat.hpp"
-        "-idirafter${TH08_DX8_SANITIZED_INCLUDE}"
     )
     target_link_options(th08-modern PRIVATE
         -static
@@ -135,24 +135,9 @@ if(MINGW)
         -Wl,--disable-dynamicbase
     )
     target_link_libraries(th08-modern PRIVATE
-        # The retail D3DX8 library is a static MSVC C++ archive and cannot be
-        # mixed with MinGW's C++ ABI. The SDK's debug DLL exposes the same C
-        # API through an import library, which is suitable for bring-up builds.
-        "${TH08_DX8_SDK_ROOT}/lib/d3dx8d.lib"
         dxguid dinput8 dsound d3d8 winmm
         kernel32 user32 gdi32 advapi32 shell32 ole32 oleaut32 uuid dbghelp
     )
-    set(TH08_D3DX8_DEBUG_DLL
-        "${TH08_DX8_SDK_ROOT}/samples/multimedia/support/d3dx8d.dll")
-    if(EXISTS "${TH08_D3DX8_DEBUG_DLL}")
-        add_custom_command(TARGET th08-modern POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "${TH08_D3DX8_DEBUG_DLL}" "$<TARGET_FILE_DIR:th08-modern>"
-            VERBATIM
-        )
-    else()
-        message(WARNING "d3dx8d.dll was not found; th08-modern.exe will build but needs that SDK DLL to start.")
-    endif()
 elseif(MSVC)
     target_include_directories(th08-modern SYSTEM PRIVATE "${TH08_DX8_SDK_ROOT}/include")
     target_link_directories(th08-modern PRIVATE "${TH08_DX8_SDK_ROOT}/lib")
@@ -192,6 +177,7 @@ elseif(UNIX AND NOT APPLE)
     target_link_options(th08-modern PRIVATE -pie -rdynamic)
     target_include_directories(th08-modern BEFORE PRIVATE
         "${CMAKE_SOURCE_DIR}/src/modern/linux/include"
+        "${CMAKE_SOURCE_DIR}/src/modern/d3dx8/include"
     )
     target_link_libraries(th08-modern PRIVATE
         PkgConfig::SDL2

@@ -1,7 +1,7 @@
-#include "d3d8_internal.hpp"
+// The D3DX8 subset used by TH08, shared by the modern Linux and Windows
+// builds. Image decoding and surface access come from d3dx8_platform.hpp.
+#include "modern/d3dx8/d3dx8_platform.hpp"
 
-#include <SDL.h>
-#include <SDL_image.h>
 #include <d3dx8.h>
 
 #include <math.h>
@@ -297,13 +297,28 @@ void FilterSurfaceColors(const std::vector<SurfaceColor> &source, UINT sw, UINT 
         }
 }
 
+// Keeps a surface mapped until the copy returns.
+class SurfaceMapping
+{
+    IDirect3DSurface8 *surface;
+    bool mapped;
+public:
+    bool changed;
+    SurfaceMapping(IDirect3DSurface8 *s, D3dxSurfaceAccess *access, bool source)
+        : surface(s), mapped(th08_d3dx_begin_surface(s, access, source)), changed(false) {}
+    ~SurfaceMapping() { Release(); }
+    bool Mapped() const { return mapped; }
+    void Release() { if (mapped) th08_d3dx_end_surface(surface, changed); mapped = false; }
+};
+
 HRESULT CopyRgbaToSurface(IDirect3DSurface8 *destinationRaw, const RECT *destinationRectRaw,
                           const BYTE *source, UINT sourceWidth, UINT sourceHeight, UINT sourcePitch,
                           const RECT *sourceRectRaw, D3DCOLOR colorKey,
                           DWORD filter = 2, D3DFORMAT sourceFormat = D3DFMT_A8R8G8B8)
 {
-    LinuxSurfaceAccess destination;
-    if (!th08_linux_surface_access(destinationRaw, &destination, false) || destination.pixels == NULL)
+    D3dxSurfaceAccess destination;
+    SurfaceMapping mapping(destinationRaw, &destination, false);
+    if (!mapping.Mapped() || destination.pixels == NULL)
         return E_INVALIDARG;
     RECT destinationRect = destinationRectRaw != NULL ? *destinationRectRaw : FullRect(destination.width, destination.height);
     RECT sourceRect = sourceRectRaw != NULL ? *sourceRectRaw : FullRect(sourceWidth, sourceHeight);
@@ -373,7 +388,7 @@ HRESULT CopyRgbaToSurface(IDirect3DSurface8 *destinationRaw, const RECT *destina
                     EncodeSurfaceColor(destination.pixels + (destinationRect.top + y) * destination.pitch +
                         (destinationRect.left + x) * destinationBytes, destination.format, filtered[y * destinationWidth + x], filter, x, y);
         }
-        th08_linux_surface_changed(destinationRaw); return S_OK;
+        mapping.changed = true; return S_OK;
     }
     for (UINT y = 0; y < destinationHeight; ++y)
     {
@@ -389,33 +404,42 @@ HRESULT CopyRgbaToSurface(IDirect3DSurface8 *destinationRaw, const RECT *destina
                         (destinationRect.left + x) * destinationBytes, destination.format, rgba);
         }
     }
-    th08_linux_surface_changed(destinationRaw); return S_OK;
+    mapping.changed = true; return S_OK;
 }
 
 HRESULT CopySurface(IDirect3DSurface8 *destinationRaw, const RECT *destinationRectRaw,
                     IDirect3DSurface8 *sourceRaw, const RECT *sourceRectRaw, D3DCOLOR colorKey, DWORD filter)
 {
-    LinuxSurfaceAccess source;
-    if (!th08_linux_surface_access(sourceRaw, &source, true) || source.pixels == NULL) return E_INVALIDARG;
+    D3dxSurfaceAccess source;
+    SurfaceMapping mapping(sourceRaw, &source, true);
+    if (!mapping.Mapped() || source.pixels == NULL) return E_INVALIDARG;
     std::vector<BYTE> rgba(source.width * source.height * 4);
     UINT sourceBytes = BytesPerPixel(source.format);
     for (UINT y = 0; y < source.height; ++y)
         for (UINT x = 0; x < source.width; ++x)
             DecodePixel(source.pixels + y * source.pitch + x * sourceBytes, source.format,
                         &rgba[(y * source.width + x) * 4]);
+    // The source may also be the destination; Direct3D maps a surface once.
+    mapping.Release();
     return CopyRgbaToSurface(destinationRaw, destinationRectRaw, rgba.empty() ? NULL : &rgba[0],
                              source.width, source.height, source.width * 4, sourceRectRaw, colorKey, filter, source.format);
 }
 
-SDL_Surface *LoadImage(LPCVOID data, UINT size)
+struct DecodedImage
+{
+    int w, h, pitch;
+    BYTE *pixels;
+    std::vector<BYTE> bytes;
+};
+
+DecodedImage *LoadImage(LPCVOID data, UINT size)
 {
     if (data == NULL || size == 0) return NULL;
-    SDL_RWops *stream = SDL_RWFromConstMem(data, size);
-    if (stream == NULL) return NULL;
-    SDL_Surface *loaded = IMG_Load_RW(stream, 1);
-    if (loaded == NULL) return NULL;
-    SDL_Surface *rgba = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_RGBA32, 0);
-    SDL_FreeSurface(loaded); return rgba;
+    DecodedImage *image = new DecodedImage;
+    UINT width, height;
+    if (!th08_d3dx_decode_image(data, size, &image->bytes, &width, &height)) { delete image; return NULL; }
+    image->w = width; image->h = height; image->pitch = width * 4; image->pixels = &image->bytes[0];
+    return image;
 }
 
 void SetImageInfo(D3DXIMAGE_INFO *info, UINT width, UINT height, D3DFORMAT format)
@@ -559,7 +583,7 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID da
                                             D3DXIMAGE_INFO *info, void *, IDirect3DTexture8 **result)
 {
     if (device == NULL || result == NULL) return E_INVALIDARG;
-    SDL_Surface *image = LoadImage(data, size); if (image == NULL) return E_FAIL;
+    DecodedImage *image = LoadImage(data, size); if (image == NULL) return E_FAIL;
     UINT textureWidth = width == 0 || width == D3DX_DEFAULT ? image->w : width;
     UINT textureHeight = height == 0 || height == D3DX_DEFAULT ? image->h : height;
     if (format == D3DFMT_UNKNOWN) format = D3DFMT_A8R8G8B8;
@@ -576,18 +600,18 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID da
         }
         if (FAILED(status)) { (*result)->Release(); *result = NULL; }
     }
-    SDL_FreeSurface(image); return status;
+    delete image; return status;
 }
 
 HRESULT D3DXLoadSurfaceFromFileInMemory(IDirect3DSurface8 *destination, const void *, const RECT *destinationRect,
                                         LPCVOID data, UINT size, const RECT *sourceRect, DWORD filter, D3DCOLOR colorKey,
                                         D3DXIMAGE_INFO *info)
 {
-    SDL_Surface *image = LoadImage(data, size); if (image == NULL) return E_FAIL;
+    DecodedImage *image = LoadImage(data, size); if (image == NULL) return E_FAIL;
     SetImageInfo(info, image->w, image->h, D3DFMT_A8R8G8B8);
     HRESULT status = CopyRgbaToSurface(destination, destinationRect, static_cast<const BYTE *>(image->pixels),
                                        image->w, image->h, image->pitch, sourceRect, colorKey, filter);
-    SDL_FreeSurface(image); return status;
+    delete image; return status;
 }
 
 HRESULT D3DXLoadSurfaceFromSurface(IDirect3DSurface8 *destination, const void *, const RECT *destinationRect,
