@@ -55,6 +55,10 @@ void DecodePixel(const BYTE *source, D3DFORMAT format, BYTE *rgba)
     }
 }
 
+// Rounds to the nearest level so a 16-bit pixel survives decoding and
+// re-encoding unchanged.
+UINT Scale(BYTE value, UINT maximum) { return (value * maximum + 127) / 255; }
+
 void EncodePixel(BYTE *destination, D3DFORMAT format, const BYTE *rgba)
 {
     WORD pixel;
@@ -63,14 +67,12 @@ void EncodePixel(BYTE *destination, D3DFORMAT format, const BYTE *rgba)
     case D3DFMT_R8G8B8:
         destination[0] = rgba[2]; destination[1] = rgba[1]; destination[2] = rgba[0]; break;
     case D3DFMT_R5G6B5:
-        pixel = static_cast<WORD>(((rgba[0] * 31 / 255) << 11) |
-                                  ((rgba[1] * 63 / 255) << 5) | (rgba[2] * 31 / 255));
+        pixel = static_cast<WORD>((Scale(rgba[0], 31) << 11) | (Scale(rgba[1], 63) << 5) | Scale(rgba[2], 31));
         memcpy(destination, &pixel, sizeof(pixel)); break;
     case D3DFMT_X1R5G5B5:
     case D3DFMT_A1R5G5B5:
         pixel = static_cast<WORD>(((format == D3DFMT_X1R5G5B5 || rgba[3] >= 128) ? 0x8000 : 0) |
-                                  ((rgba[0] * 31 / 255) << 10) |
-                                  ((rgba[1] * 31 / 255) << 5) | (rgba[2] * 31 / 255));
+                                  (Scale(rgba[0], 31) << 10) | (Scale(rgba[1], 31) << 5) | Scale(rgba[2], 31));
         memcpy(destination, &pixel, sizeof(pixel)); break;
     case D3DFMT_A4R4G4B4:
         pixel = static_cast<WORD>(((rgba[3] >> 4) << 12) | ((rgba[0] >> 4) << 8) |
@@ -102,8 +104,9 @@ void ReadKeyedPixel(const BYTE *source, UINT pitch, UINT x, UINT y, D3DCOLOR col
 }
 
 // D3DX_FILTER_NONE copies 1:1 and fills the rest of the destination with
-// transparent black. D3DX_FILTER_POINT samples the nearest pixel. The other
-// filters average the source pixels each destination pixel covers.
+// transparent black. D3DX_FILTER_POINT takes the first pixel of each source
+// span. The other filters average each span, which is exact for the integer
+// downscales TH08 uses; enlarging repeats source pixels.
 HRESULT CopyRgbaToSurface(IDirect3DSurface8 *destinationRaw, const RECT *destinationRectRaw,
                           const BYTE *source, UINT sourceWidth, UINT sourceHeight, UINT sourcePitch,
                           const RECT *sourceRectRaw, DWORD filter, D3DCOLOR colorKey)
@@ -188,17 +191,6 @@ void SetImageInfo(D3DXIMAGE_INFO *info, UINT width, UINT height, D3DFORMAT forma
 {
     if (info == NULL) return;
     info->Width = width; info->Height = height; info->Depth = 1; info->MipLevels = 1; info->Format = format;
-}
-
-// Like D3DX, fall back to a format the device accepts.
-HRESULT CreateTextureWithFallback(IDirect3DDevice8 *device, UINT width, UINT height, UINT levels, DWORD usage,
-                                  D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **result)
-{
-    if (format == D3DFMT_UNKNOWN) format = D3DFMT_A8R8G8B8;
-    HRESULT status = device->CreateTexture(width, height, levels, usage, format, pool, result);
-    if (FAILED(status) && format == D3DFMT_R8G8B8)
-        status = device->CreateTexture(width, height, levels, usage, D3DFMT_X8R8G8B8, pool, result);
-    return status;
 }
 
 UINT NextPowerOfTwo(UINT value)
@@ -334,7 +326,7 @@ HRESULT D3DXCreateTexture(IDirect3DDevice8 *device, UINT width, UINT height, UIN
                           D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **result)
 {
     if (device == NULL) return E_INVALIDARG;
-    return CreateTextureWithFallback(device, width, height, levels, usage, format, pool, result);
+    return device->CreateTexture(width, height, levels, usage, format, pool, result);
 }
 
 HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID data, UINT size,
@@ -355,8 +347,7 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID da
     }
     if (format == D3DFMT_UNKNOWN) format = D3DFMT_A8R8G8B8;
     SetImageInfo(info, imageWidth, imageHeight, format);
-    HRESULT status = CreateTextureWithFallback(device, textureWidth, textureHeight, levels, usage, format, pool,
-                                               result);
+    HRESULT status = device->CreateTexture(textureWidth, textureHeight, levels, usage, format, pool, result);
     if (SUCCEEDED(status))
     {
         // Fill every level the device created; the game samples only level 0.
