@@ -43,8 +43,12 @@ startup, and runtime defects that modern-port work could not validate. See
 serial reproduction and acceptance procedure; that VC7 artifact is not a
 redistributable release.
 
-After creating the repository's existing DirectX 8 development prefix, build
-the Windows executable from Linux with:
+The MinGW build needs no DirectX SDK. Its headers and import libraries come
+from the MinGW toolchain, and D3DX8 comes from the repository's replacement in
+`src/modern/d3dx8/`, which Linux shares. On Windows the replacement decodes
+images with the system Windows Imaging Component and writes them through the
+Direct3D 8 device, so the executable imports only system DLLs. Build it from
+Linux with:
 
 ```bash
 cmake -S . -B build/modern-windows \
@@ -52,11 +56,8 @@ cmake -S . -B build/modern-windows \
 cmake --build build/modern-windows --parallel
 ```
 
-The MinGW bring-up build uses the SDK-only `d3dx8d.dll` because the retail
-`d3dx8.lib` is a static MSVC C++ archive and cannot be linked into MinGW C++.
-This debug DLL is copied only from the developer's local SDK into `build/`; it
-is not a redistributable project artifact. Replacing the remaining D3DX calls
-is required before a distributable MinGW build.
+The same toolchain file works on Windows with an i686 MinGW toolchain, such as
+llvm-mingw, on `PATH`; add `-G Ninja` there.
 
 On Windows with MSVC, the intended build is to configure with a Win32 generator and point
 `TH08_DX8_SDK_ROOT` at a DirectX 8 SDK containing `include/` and `lib/`. Run it
@@ -67,9 +68,11 @@ remaining Windows work is complete:
 & '.\th08-modern.exe' --data-dir 'D:\path\to\the\original\TH08 directory'
 ```
 
-Keep the MinGW executable and `d3dx8d.dll` together and select the game data
-directory separately. A Windows release needs both the D3DX replacement and
-resolution of the reported modern MinGW startup failure.
+On native Windows 11 the MinGW build reaches the title screen and character
+selection, clears Stage 1 with its dialogue and boss, and plays BGM and sound
+effects. Like the Linux build on this branch, it does not reproduce retail
+replays yet; those floating-point repairs live on `port/portable-64bit`. A
+Windows release still needs packaging and wider hardware testing.
 
 ### Native Linux
 
