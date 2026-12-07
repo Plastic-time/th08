@@ -5,6 +5,7 @@
 
 #define D3DX_DEFAULT 0xffffffffu
 #define D3DX_FILTER_NONE 1
+#define D3DX_FILTER_POINT 2
 
 struct D3DXVECTOR2
 {

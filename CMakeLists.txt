@@ -136,7 +136,7 @@ if(MINGW)
     )
     target_link_libraries(th08-modern PRIVATE
         dxguid dinput8 dsound d3d8 winmm
-        kernel32 user32 gdi32 advapi32 shell32 ole32 oleaut32 uuid dbghelp
+        kernel32 user32 gdi32 advapi32 shell32 ole32 oleaut32 uuid windowscodecs dbghelp
     )
 elseif(MSVC)
     target_include_directories(th08-modern SYSTEM PRIVATE "${TH08_DX8_SDK_ROOT}/include")

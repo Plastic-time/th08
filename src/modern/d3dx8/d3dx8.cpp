@@ -90,37 +90,75 @@ RECT FullRect(UINT width, UINT height)
 bool ValidRect(const RECT &rect)
 { return rect.left >= 0 && rect.top >= 0 && rect.right > rect.left && rect.bottom > rect.top; }
 
+// Reads one source pixel; a pixel matching the ARGB color key becomes
+// transparent black, as in D3DX.
+void ReadKeyedPixel(const BYTE *source, UINT pitch, UINT x, UINT y, D3DCOLOR colorKey, DWORD *rgba)
+{
+    const BYTE *pixel = source + y * pitch + x * 4;
+    D3DCOLOR argb = (static_cast<DWORD>(pixel[3]) << 24) | (static_cast<DWORD>(pixel[0]) << 16) |
+                    (static_cast<DWORD>(pixel[1]) << 8) | pixel[2];
+    if (colorKey != 0 && argb == colorKey) { rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0; return; }
+    for (int channel = 0; channel < 4; ++channel) rgba[channel] = pixel[channel];
+}
+
+// D3DX_FILTER_NONE copies 1:1 and fills the rest of the destination with
+// transparent black. D3DX_FILTER_POINT samples the nearest pixel. The other
+// filters average the source pixels each destination pixel covers.
 HRESULT CopyRgbaToSurface(IDirect3DSurface8 *destinationRaw, const RECT *destinationRectRaw,
                           const BYTE *source, UINT sourceWidth, UINT sourceHeight, UINT sourcePitch,
-                          const RECT *sourceRectRaw, D3DCOLOR colorKey)
+                          const RECT *sourceRectRaw, DWORD filter, D3DCOLOR colorKey)
 {
     D3dxSurfaceAccess destination;
     if (!th08_d3dx_begin_surface(destinationRaw, &destination, false)) return E_INVALIDARG;
     RECT destinationRect = destinationRectRaw != NULL ? *destinationRectRaw : FullRect(destination.width, destination.height);
     RECT sourceRect = sourceRectRaw != NULL ? *sourceRectRaw : FullRect(sourceWidth, sourceHeight);
-    if (destination.pixels == NULL || !ValidRect(destinationRect) || !ValidRect(sourceRect))
-    {
-        th08_d3dx_end_surface(destinationRaw, false); return E_INVALIDARG;
-    }
     if (destinationRect.right > static_cast<LONG>(destination.width)) destinationRect.right = destination.width;
     if (destinationRect.bottom > static_cast<LONG>(destination.height)) destinationRect.bottom = destination.height;
     if (sourceRect.right > static_cast<LONG>(sourceWidth)) sourceRect.right = sourceWidth;
     if (sourceRect.bottom > static_cast<LONG>(sourceHeight)) sourceRect.bottom = sourceHeight;
+    if (destination.pixels == NULL || !ValidRect(destinationRect) || !ValidRect(sourceRect))
+    {
+        th08_d3dx_end_surface(destinationRaw, false); return E_INVALIDARG;
+    }
     UINT destinationWidth = destinationRect.right - destinationRect.left;
     UINT destinationHeight = destinationRect.bottom - destinationRect.top;
     UINT sourceRectWidth = sourceRect.right - sourceRect.left;
     UINT sourceRectHeight = sourceRect.bottom - sourceRect.top;
     UINT destinationBytes = BytesPerPixel(destination.format);
+    DWORD mode = filter & 0xff;
     for (UINT y = 0; y < destinationHeight; ++y)
     {
-        UINT sourceY = sourceRect.top + static_cast<UINT>((static_cast<unsigned long long>(y) * sourceRectHeight) / destinationHeight);
+        UINT y0 = static_cast<UINT>((static_cast<unsigned long long>(y) * sourceRectHeight) / destinationHeight);
+        UINT y1 = static_cast<UINT>((static_cast<unsigned long long>(y + 1) * sourceRectHeight) / destinationHeight);
+        if (y1 <= y0) y1 = y0 + 1;
         for (UINT x = 0; x < destinationWidth; ++x)
         {
-            UINT sourceX = sourceRect.left + static_cast<UINT>((static_cast<unsigned long long>(x) * sourceRectWidth) / destinationWidth);
-            BYTE rgba[4]; memcpy(rgba, source + sourceY * sourcePitch + sourceX * 4, 4);
-            if (colorKey != 0 && (colorKey & 0x00ffffffu) ==
-                                 ((static_cast<DWORD>(rgba[0]) << 16) | (static_cast<DWORD>(rgba[1]) << 8) | rgba[2]))
-                rgba[3] = 0;
+            DWORD sum[4] = {0, 0, 0, 0};
+            UINT count = 1;
+            if (mode == D3DX_FILTER_NONE)
+            {
+                if (x < sourceRectWidth && y < sourceRectHeight)
+                    ReadKeyedPixel(source, sourcePitch, sourceRect.left + x, sourceRect.top + y, colorKey, sum);
+            }
+            else
+            {
+                UINT x0 = static_cast<UINT>((static_cast<unsigned long long>(x) * sourceRectWidth) / destinationWidth);
+                UINT x1 = static_cast<UINT>((static_cast<unsigned long long>(x + 1) * sourceRectWidth) / destinationWidth);
+                if (x1 <= x0 || mode == D3DX_FILTER_POINT) x1 = x0 + 1;
+                UINT rowEnd = mode == D3DX_FILTER_POINT ? y0 + 1 : y1;
+                count = 0;
+                for (UINT sourceY = y0; sourceY < rowEnd; ++sourceY)
+                    for (UINT sourceX = x0; sourceX < x1; ++sourceX, ++count)
+                    {
+                        DWORD rgba[4];
+                        ReadKeyedPixel(source, sourcePitch, sourceRect.left + sourceX, sourceRect.top + sourceY,
+                                       colorKey, rgba);
+                        for (int channel = 0; channel < 4; ++channel) sum[channel] += rgba[channel];
+                    }
+            }
+            BYTE rgba[4];
+            for (int channel = 0; channel < 4; ++channel)
+                rgba[channel] = static_cast<BYTE>((sum[channel] + count / 2) / count);
             EncodePixel(destination.pixels + (destinationRect.top + y) * destination.pitch +
                         (destinationRect.left + x) * destinationBytes, destination.format, rgba);
         }
@@ -129,7 +167,7 @@ HRESULT CopyRgbaToSurface(IDirect3DSurface8 *destinationRaw, const RECT *destina
 }
 
 HRESULT CopySurface(IDirect3DSurface8 *destinationRaw, const RECT *destinationRectRaw,
-                    IDirect3DSurface8 *sourceRaw, const RECT *sourceRectRaw, D3DCOLOR colorKey)
+                    IDirect3DSurface8 *sourceRaw, const RECT *sourceRectRaw, DWORD filter, D3DCOLOR colorKey)
 {
     D3dxSurfaceAccess source;
     if (!th08_d3dx_begin_surface(sourceRaw, &source, true)) return E_INVALIDARG;
@@ -142,13 +180,25 @@ HRESULT CopySurface(IDirect3DSurface8 *destinationRaw, const RECT *destinationRe
                         &rgba[(y * source.width + x) * 4]);
     th08_d3dx_end_surface(sourceRaw, false);
     return CopyRgbaToSurface(destinationRaw, destinationRectRaw, rgba.empty() ? NULL : &rgba[0],
-                             source.width, source.height, source.width * 4, sourceRectRaw, colorKey);
+                             source.width, source.height, source.width * 4, sourceRectRaw, filter,
+                             colorKey);
 }
 
 void SetImageInfo(D3DXIMAGE_INFO *info, UINT width, UINT height, D3DFORMAT format)
 {
     if (info == NULL) return;
     info->Width = width; info->Height = height; info->Depth = 1; info->MipLevels = 1; info->Format = format;
+}
+
+// Like D3DX, fall back to a format the device accepts.
+HRESULT CreateTextureWithFallback(IDirect3DDevice8 *device, UINT width, UINT height, UINT levels, DWORD usage,
+                                  D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **result)
+{
+    if (format == D3DFMT_UNKNOWN) format = D3DFMT_A8R8G8B8;
+    HRESULT status = device->CreateTexture(width, height, levels, usage, format, pool, result);
+    if (FAILED(status) && format == D3DFMT_R8G8B8)
+        status = device->CreateTexture(width, height, levels, usage, D3DFMT_X8R8G8B8, pool, result);
+    return status;
 }
 
 UINT NextPowerOfTwo(UINT value)
@@ -284,12 +334,12 @@ HRESULT D3DXCreateTexture(IDirect3DDevice8 *device, UINT width, UINT height, UIN
                           D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **result)
 {
     if (device == NULL) return E_INVALIDARG;
-    return device->CreateTexture(width, height, levels, usage, format, pool, result);
+    return CreateTextureWithFallback(device, width, height, levels, usage, format, pool, result);
 }
 
 HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID data, UINT size,
                                             UINT width, UINT height, UINT levels, DWORD usage,
-                                            D3DFORMAT format, D3DPOOL pool, DWORD, DWORD, D3DCOLOR colorKey,
+                                            D3DFORMAT format, D3DPOOL pool, DWORD filter, DWORD, D3DCOLOR colorKey,
                                             D3DXIMAGE_INFO *info, void *, IDirect3DTexture8 **result)
 {
     if (device == NULL || result == NULL) return E_INVALIDARG;
@@ -305,7 +355,8 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID da
     }
     if (format == D3DFMT_UNKNOWN) format = D3DFMT_A8R8G8B8;
     SetImageInfo(info, imageWidth, imageHeight, format);
-    HRESULT status = device->CreateTexture(textureWidth, textureHeight, levels, usage, format, pool, result);
+    HRESULT status = CreateTextureWithFallback(device, textureWidth, textureHeight, levels, usage, format, pool,
+                                               result);
     if (SUCCEEDED(status))
     {
         // Fill every level the device created; the game samples only level 0.
@@ -315,7 +366,7 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID da
             HRESULT levelStatus = (*result)->GetSurfaceLevel(level, &surface);
             if (FAILED(levelStatus)) { if (level == 0) status = levelStatus; break; }
             status = CopyRgbaToSurface(surface, NULL, &image[0], imageWidth, imageHeight, imageWidth * 4, NULL,
-                                       colorKey);
+                                       filter, colorKey);
             surface->Release();
         }
         if (FAILED(status)) { (*result)->Release(); *result = NULL; }
@@ -324,17 +375,17 @@ HRESULT D3DXCreateTextureFromFileInMemoryEx(IDirect3DDevice8 *device, LPCVOID da
 }
 
 HRESULT D3DXLoadSurfaceFromFileInMemory(IDirect3DSurface8 *destination, const void *, const RECT *destinationRect,
-                                        LPCVOID data, UINT size, const RECT *sourceRect, DWORD, D3DCOLOR colorKey,
+                                        LPCVOID data, UINT size, const RECT *sourceRect, DWORD filter, D3DCOLOR colorKey,
                                         D3DXIMAGE_INFO *info)
 {
     std::vector<BYTE> image; UINT imageWidth, imageHeight;
     if (!th08_d3dx_decode_image(data, size, &image, &imageWidth, &imageHeight)) return E_FAIL;
     SetImageInfo(info, imageWidth, imageHeight, D3DFMT_A8R8G8B8);
     return CopyRgbaToSurface(destination, destinationRect, &image[0], imageWidth, imageHeight, imageWidth * 4,
-                             sourceRect, colorKey);
+                             sourceRect, filter, colorKey);
 }
 
 HRESULT D3DXLoadSurfaceFromSurface(IDirect3DSurface8 *destination, const void *, const RECT *destinationRect,
                                    IDirect3DSurface8 *source, const void *, const RECT *sourceRect,
-                                   DWORD, D3DCOLOR colorKey)
-{ return CopySurface(destination, destinationRect, source, sourceRect, colorKey); }
+                                   DWORD filter, D3DCOLOR colorKey)
+{ return CopySurface(destination, destinationRect, source, sourceRect, filter, colorKey); }

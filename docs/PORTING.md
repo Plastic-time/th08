@@ -71,7 +71,8 @@ remaining Windows work is complete:
 On native Windows 11 the MinGW build reaches the title screen and character
 selection, clears Stage 1 with its dialogue and boss, and plays BGM and sound
 effects. Like the Linux build on this branch, it does not reproduce retail
-replays yet; those floating-point repairs live on `port/portable-64bit`. A
+replays yet: its D3DX math comes from the repository replacement, and the
+floating-point repairs that match retail live on `port/portable-64bit`. A
 Windows release still needs packaging and wider hardware testing.
 
 ### Native Linux
